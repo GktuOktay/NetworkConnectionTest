@@ -1,0 +1,63 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+.venv/
+venv/
+env/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Collector runtime data (local metrics, logs, Wi‑Fi history)
+collector/collector.db
+collector/*.db
+collector/*.log
+collector/register_win_service.bat
+
+# Frontend build
+frontend/dist/
+frontend/dist-ssr/
+*.local
+
+# Docker / OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.sw?
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# Logs & temp
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Python tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local Docker volumes / dumps (if ever exported)
+pgdata/
+*.sql.gz
