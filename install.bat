@@ -11,22 +11,20 @@ if %errorlevel% neq 0 (
     exit /b
 )
 
-echo Starting backend and database containers...
+echo Starting full stack (db, backend, frontend, collector)...
 docker compose up -d --build
 
-where python >nul 2>nul
-if %errorlevel% neq 0 (
-    echo WARNING: python was not found. Please install Python 3.11+ to run the Collector.
-    pause
-) else (
-    echo Installing collector dependencies...
-    python -m pip install -r collector\requirements.txt
-    echo Installing background data collector service...
-    python collector\install_service.py
-)
+echo.
+echo Optional: for more accurate home-line ICMP on Docker Desktop,
+echo stop the container collector and run a host collector instead:
+echo   docker compose stop collector
+echo   python -m pip install -r collector\requirements.txt
+echo   python collector\install_service.py
+echo.
 
 echo ==========================================================
-echo Setup complete! Opening dashboard at http://localhost:3000
+echo Setup complete! Dashboard: http://localhost:3000
+echo API:           http://localhost:8000
 echo ==========================================================
 start http://localhost:3000
 pause

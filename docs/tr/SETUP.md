@@ -1,14 +1,43 @@
 # Kurulum kılavuzu (platformlara göre)
 
-NetConnection üç parçadan oluşur:
+Varsayılan olarak dört Compose servisi ayağa kalkar:
 
-1. **Docker:** TimescaleDB + Backend + Frontend  
-2. **Collector:** Ev bilgisayarında sürekli çalışan Python servisi  
-3. **Tarayıcı:** `http://localhost:3000`
+1. **TimescaleDB** (`db`)  
+2. **Backend** (FastAPI)  
+3. **Frontend** (Nginx + React)  
+4. **Collector** (Docker içindeki Python ajan)
 
-ICMP ping için collector’ın host’ta çalışması gerekir (Docker ağı içinden anlamlı ev-hat ölçümü yapılamaz).
+Panel: `http://localhost:3000` · API: `http://localhost:8000`
 
 **English:** [../en/SETUP.md](../en/SETUP.md)
+
+---
+
+## Taze kurulum / yeniden kurulum
+
+`git clone` + `docker compose up -d --build` (veya `./install.sh`) sonrası:
+
+| Beklenti | Açıklama |
+|---|---|
+| İlk açılışta boş panel | Normal — henüz geçmiş metrik yok |
+| Collector ~1–2 dk’da online | Backend healthcheck bitince ping/sync başlar |
+| Grafikler yavaş dolar | İlk noktalar birkaç dakikada; speedtest ~30 dk’da bir |
+| Restart’ta veri kalır | Volume: `pgdata` + `collector_data` |
+| Sıfırdan başlamak | `docker compose down -v` sonra tekrar `up` (DB + buffer silinir) |
+
+Taze kurulumda host collector ile Compose collector’ı **aynı anda** çalıştırmayın.
+
+---
+
+## Modlar
+
+| Mod | Nasıl | Ne zaman |
+|---|---|---|
+| **Tam yığın (önerilen)** | `docker compose up -d --build` veya `./install.sh` / `install.bat` | En kolay: dört servis birlikte |
+| **Yerel / geliştirme** | `db`+`backend` Compose; Vite + host collector | UI/API geliştirirken |
+| **Host collector (doğru ölçüm)** | Compose collector’ı durdur; `install_service.py` host’ta | Docker Desktop’ta en doğru ev-hat ICMP |
+
+**ICMP notu:** Docker Desktop (macOS/Windows) üzerinde container ölçümü VM/NAT üzerinden gider. Operatöre kanıt için host collector tercih edin.
 
 ---
 
@@ -16,125 +45,79 @@ ICMP ping için collector’ın host’ta çalışması gerekir (Docker ağı i�
 
 | Yazılım | Not |
 |---|---|
-| Docker Desktop (veya Docker Engine + Compose) | v2 `docker compose` |
-| Python 3.11+ | Collector için (Windows’ta `python`, Unix’te `python3`) |
-| Yönetici / sudo | Linux systemd kurulumu; Windows NSSM servis kaydı |
+| Docker Desktop / Engine + Compose | `docker compose` |
+| Python 3.11+ | Host collector ve yerel testler için |
+| Yönetici / sudo | Linux systemd; Windows NSSM |
 
-Portlar (varsayılan):
+Portlar: UI `3000` · API `8000` · Postgres `5432`
 
-| Servis | Port |
-|---|---|
-| Dashboard | `3000` |
-| API | `8000` |
-| PostgreSQL / TimescaleDB | `5432` |
-
-Opsiyonel: `.env.example` → `.env` kopyalayın. Ayrıntılar: [SECURITY.md](SECURITY.md).
+Opsiyonel: `.env.example` → `.env`. [SECURITY.md](SECURITY.md)
 
 ---
 
-## macOS
-
-### Tek komut
+## Tam yığın (Compose)
 
 ```bash
-chmod +x install.sh
-./install.sh
-```
+# macOS / Linux
+chmod +x install.sh && ./install.sh
 
-Script Docker’ı ayağa kaldırır, pip bağımlılıklarını kurar ve **LaunchAgent** yazar:
-
-- Plist: `~/Library/LaunchAgents/com.internet.monitoring.collector.plist`
-- Label: `com.internet.monitoring.collector`
-- Loglar: `collector/collector.log`, `collector/collector_error.log`
-
-### Manuel
-
-```bash
+# veya
 docker compose up -d --build
-python3 -m pip install -r collector/requirements.txt
-python3 collector/install_service.py
 ```
+
+```bat
+REM Windows
+install.bat
+```
+
+Doğrulama:
+
+```bash
+docker compose ps
+curl -s http://localhost:8000/api/system/status
+```
+
+Arayüz dili: başlıktaki **TR | EN** ( `localStorage` ).
+
+### Kaldırma
+
+```bash
+docker compose down
+docker compose down -v
+```
+
+---
+
+## Host collector (doğru ölçüm)
+
+```bash
+docker compose stop collector
+python3 -m pip install -r collector/requirements.txt
+python3 collector/install_service.py   # Windows: python collector\install_service.py
+```
+
+Host collector varsayılan `http://localhost:8000` kullanır. Container ve host collector’ı aynı anda çalıştırmayın.
 
 ### Servis yönetimi
+
+**macOS**
 
 ```bash
 launchctl list | grep internet.monitoring
-
 launchctl unload ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
 launchctl load ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-
 tail -f collector/collector.log
 ```
 
-### Notlar
-
-- İlk speedtest birkaç dakika sürebilir.
-- macOS güvenlik ayarları bazen ağ araçlarını kısıtlar; collector’ın Terminal/Python’a ağ erişimi olduğundan emin olun.
-- Homebrew Python kullanıyorsanız `python3` yolunun LaunchAgent’taki ile aynı olduğundan emin olun (`which python3`).
-
----
-
-## Linux
-
-### Tek komut
-
-```bash
-chmod +x install.sh
-./install.sh
-```
-
-Collector **systemd** birimi olarak kurulur (`sudo` ister):
-
-- Unit: `/etc/systemd/system/internet-collector.service`
-- `Restart=always`
-
-### Manuel
-
-```bash
-docker compose up -d --build
-python3 -m pip install -r collector/requirements.txt
-python3 collector/install_service.py
-```
-
-### Servis yönetimi
+**Linux**
 
 ```bash
 sudo systemctl status internet-collector
 sudo systemctl restart internet-collector
-sudo systemctl stop internet-collector
 sudo journalctl -u internet-collector -f
 ```
 
-### Notlar
-
-- Headless sunucuda Docker Engine yeterlidir; Docker Desktop şart değildir.
-- ICMP için bazı dağıtımlarda yetki gerekir (`ping` setuid veya `CAP_NET_RAW`). Kurulum sonrası `ping -c 1 8.8.8.8` çalışıyorsa genelde sorun yoktur.
-- Firewall’da `3000` / `8000` yalnızca localhost için açık tutmanız önerilir.
-
----
-
-## Windows
-
-### Tek komut
-
-```bat
-install.bat
-```
-
-Script Docker’ı başlatır ve bağımlılıkları kurar. Windows’ta tam otomatik servis kaydı **yoktur**; `install_service.py` NSSM talimatı ve `collector\register_win_service.bat` üretir.
-
-### Manuel Docker
-
-```bat
-docker compose up -d --build
-python -m pip install -r collector\requirements.txt
-python collector\install_service.py
-```
-
-### Collector’ı Windows servisi yapmak (NSSM)
-
-1. [NSSM 2.24](https://nssm.cc/release/nssm-2.24.zip) indirin, `nssm.exe`’yi PATH’e veya bilinen bir klasöre koyun.
-2. **Yönetici** CMD’de (yolları kendi kurulumunuza göre düzenleyin):
+**Windows (NSSM)** — `install_service.py` sonrası:
 
 ```bat
 nssm install InternetCollectorService "C:\Path\To\python.exe" "C:\Path\To\NetworkConnection\collector\collector.py"
@@ -143,69 +126,57 @@ nssm set InternetCollectorService Start SERVICE_AUTO_START
 nssm start InternetCollectorService
 ```
 
-`install_service.py` çalıştırıldıysa üretilen `register_win_service.bat` benzer adımları içerir.
-
-### Servis yönetimi
-
-```bat
-nssm status InternetCollectorService
-nssm restart InternetCollectorService
-nssm stop InternetCollectorService
-```
-
-### Notlar
-
-- Docker Desktop’ta **WSL2** backend önerilir.
-- Windows Firewall, Python/`ping` için ilk çalıştırmada izin isteyebilir.
-- `python` yerine `py -3.11` kullanıyorsanız NSSM komut satırında da aynı yorumlayıcıyı verin.
-
 ---
 
-## Doğrulama
-
-1. `docker compose ps` — üç servis de `running` / healthy olmalı.
-2. Tarayıcı: http://localhost:3000 — dashboard açılmalı.
-3. API: http://localhost:8000/api/system/status — JSON dönmeli.
-4. Birkaç dakika sonra panelde latency grafikleri dolmaya başlamalı; collector durumu **çevrimiçi** görünmeli.
-
-Collector çalışmıyorsa:
+## Yerel / geliştirme
 
 ```bash
-# macOS / Linux — ön planda test
+docker compose up -d db backend
+
+cd frontend
+npm install
+npm run dev
+# Vite varsayılan: http://localhost:8000
+```
+
+Collector ön planda:
+
+```bash
+export BACKEND_URL=http://localhost:8000
+export API_KEY=dev-api-key
 python3 collector/collector.py
-
-docker compose logs -f backend
 ```
+
+Compose’daki production frontend, boş `VITE_BACKEND_URL` ile aynı origin `/api` (Nginx proxy) kullanır.
 
 ---
 
-## Kaldırma
+## Platform notları
 
-```bash
-docker compose down          # konteynerleri durdur
-docker compose down -v       # + TimescaleDB volume (veri silinir)
-```
+### macOS
 
-**macOS**
+- Compose için Docker Desktop.
+- Kanıt kalitesi için host collector önerilir.
 
-```bash
-launchctl unload ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-rm ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-```
+### Linux
 
-**Linux**
+- Docker Engine yeter.
+- Firewall’da `3000`/`8000` mümkünse localhost.
 
-```bash
-sudo systemctl disable --now internet-collector
-sudo rm /etc/systemd/system/internet-collector.service
-sudo systemctl daemon-reload
-```
+### Windows
 
-**Windows**
+- Docker Desktop + WSL2.
+- Host servis için NSSM.
 
-```bat
-nssm stop InternetCollectorService
-nssm remove InternetCollectorService confirm
-```
+---
 
-Yerel buffer: `collector/collector.db` (gitignore’da; isteğe bağlı silin).
+## Sorun giderme
+
+| Belirti | Deneyin |
+|---|---|
+| Panel var, veri yok | `docker compose logs -f collector backend` |
+| Collector offline | ~15 sn bekleyin; `BACKEND_URL` / API key |
+| Grafik boş | `db` healthy mi bakın |
+| Dev UI API’ye gidemiyor | `VITE_BACKEND_URL=http://localhost:8000` |
+
+Testler: [TESTING.md](TESTING.md) · Kullanım: [USAGE.md](USAGE.md)

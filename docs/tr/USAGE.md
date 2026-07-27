@@ -2,7 +2,9 @@
 
 Panel adresi: **http://localhost:3000**
 
-Arayüz Türkçedir. Sekmeler:
+Dil: başlıktaki **TR | EN** ( `localStorage` anahtarı `netconnection.lang`). Varsayılan Türkçe.
+
+Sekmeler:
 
 1. Dashboard  
 2. Kopma Olayları  
@@ -19,7 +21,8 @@ Arayüz Türkçedir. Sekmeler:
 - **Ağ adı:** Mümkünse Wi‑Fi SSID (`WiFi: …`) gösterilir.
 - **Latency / jitter grafikleri:** `minutely` · `hourly` · `daily` · `weekly` dönemleri.
 - **Günlük timeline:** Seçilen güne göre saatlik özet.
-- **PDF rapor:** Operatöre sunulacak Türkçe rapor (`internet_izleme_raporu.pdf`).
+- **PDF rapor:** Unicode font’lu operatör raporu (`?lang=tr|en`).
+- **Excel aktarım:** Tüm ham veri, çok sayfalı `.xlsx` (Özet, Ping, Kopmalar, Hız_Testleri, DNS).
 
 İlk kurulumda grafikler boş olabilir; collector birkaç dakika veri yazana kadar bekleyin.
 
@@ -60,7 +63,13 @@ Ayarlar backend’deki `/api/system/config` üzerinden saklanır; collector peri
 | Ping aralığı | Saniye | `3` |
 | Speedtest aralığı | Saniye | `1800` |
 | Kopma eşiği | Ardışık başarısız tur | `3` |
-| Collector aktif | Ölçümü durdur / başlat | açık / kapalı |
+| Collector aktif | Global başlat / durdur | açık / kapalı |
+| Ağ filtre modu | `all` · `allowlist` · `denylist` | `all` |
+| Ağ listesi | SSID / ağ adları | örn. `WiFi: Ev` |
+
+**Ağ kuralları:** geçmiş veri silinmez. Eşleşmeyen ağda yalnızca *yeni* ölçüm durur; heartbeat devam eder. Tekrar izin verilen ağa dönünce (veya kuralı değiştirince) ölçüm sürer. Global duraklatma için başlıktaki **Durdur/Başlat**.
+
+Her yeni tarayıcı oturumunda, algılanan ağ doğrulanıp taramanın başlatılıp başlatılmayacağı sorulur.
 
 Kaydettikten sonra collector’ın bir sonraki sync döngüsünde (birkaç saniye–onlarca saniye) uygulanmasını bekleyin.
 

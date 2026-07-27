@@ -82,3 +82,5 @@ class SystemStatusOut(BaseModel):
     db_size_mb: float
     version: str
     current_network: Optional[str] = None
+    measuring: bool = True
+    pause_reason: Optional[str] = None

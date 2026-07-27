@@ -1,14 +1,43 @@
 # Setup guide (by platform)
 
-NetConnection has three parts:
+NetConnection has four Compose services by default:
 
-1. **Docker:** TimescaleDB + Backend + Frontend  
-2. **Collector:** Python service running continuously on the home PC  
-3. **Browser:** `http://localhost:3000`
+1. **TimescaleDB** (`db`)  
+2. **Backend** (FastAPI)  
+3. **Frontend** (Nginx + React)  
+4. **Collector** (Python agent in Docker)
 
-The collector must run on the **host** so ICMP reflects the real home link (not only a container network).
+Dashboard: `http://localhost:3000` · API: `http://localhost:8000`
 
 **Türkçe:** [../tr/SETUP.md](../tr/SETUP.md)
+
+---
+
+## Fresh install / reinstall
+
+After `git clone` + `docker compose up -d --build` (or `./install.sh`):
+
+| Expectation | Detail |
+|---|---|
+| Empty dashboard at first | Normal — no historical metrics yet |
+| Collector comes online in ~1–2 min | Waits for backend healthcheck, then starts ping/sync |
+| Charts fill gradually | First points within a few minutes; speedtests every ~30 min |
+| Data survives restart | Docker volumes `pgdata` + `collector_data` |
+| Wipe everything | `docker compose down -v` then `up` again (deletes DB + buffer) |
+
+Do **not** run a host collector and the Compose collector at the same time on a fresh install.
+
+---
+
+## Modes
+
+| Mode | Command / approach | When to use |
+|---|---|---|
+| **Full stack (recommended)** | `docker compose up -d --build` or `./install.sh` / `install.bat` | Easiest: all four services |
+| **Local / dev** | Compose for `db`+`backend` (optional `frontend`); Vite + host collector | UI/API development |
+| **Host collector (accurate)** | Stop Compose collector; run `collector/install_service.py` on the host | Best home-line ICMP evidence on Docker Desktop |
+
+**ICMP note:** On Docker Desktop (macOS/Windows), the collector container measures via the VM/NAT path. For the most faithful ISP-facing evidence, use the host collector mode.
 
 ---
 
@@ -17,124 +46,82 @@ The collector must run on the **host** so ICMP reflects the real home link (not 
 | Software | Notes |
 |---|---|
 | Docker Desktop (or Engine + Compose) | Compose v2: `docker compose` |
-| Python 3.11+ | Collector (`python` on Windows, `python3` on Unix) |
-| Admin / sudo | Linux systemd install; Windows NSSM service |
+| Python 3.11+ | Only needed for host collector / local tests |
+| Admin / sudo | Linux systemd host collector; Windows NSSM |
 
-Default ports:
-
-| Service | Port |
-|---|---|
-| Dashboard | `3000` |
-| API | `8000` |
-| PostgreSQL / TimescaleDB | `5432` |
+Default ports: UI `3000` · API `8000` · Postgres `5432`
 
 Optional: copy `.env.example` → `.env`. See [SECURITY.md](SECURITY.md).
 
 ---
 
-## macOS
-
-### One command
+## Full stack (Compose)
 
 ```bash
-chmod +x install.sh
-./install.sh
-```
+# macOS / Linux
+chmod +x install.sh && ./install.sh
 
-Starts Docker, installs pip deps, and writes a **LaunchAgent**:
-
-- Plist: `~/Library/LaunchAgents/com.internet.monitoring.collector.plist`
-- Label: `com.internet.monitoring.collector`
-- Logs: `collector/collector.log`, `collector/collector_error.log`
-
-### Manual
-
-```bash
+# or
 docker compose up -d --build
-python3 -m pip install -r collector/requirements.txt
-python3 collector/install_service.py
 ```
 
-### Service management
+```bat
+REM Windows
+install.bat
+```
+
+Verify:
 
 ```bash
-launchctl list | grep internet.monitoring
-
-launchctl unload ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-launchctl load ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-
-tail -f collector/collector.log
+docker compose ps
+# db, backend, frontend, collector should be running
+open http://localhost:3000   # or browse manually
+curl -s http://localhost:8000/api/system/status
 ```
 
-### Notes
+UI language: use the **TR | EN** toggle in the header (stored in `localStorage`).
 
-- The first speedtest may take several minutes.
-- Grant Terminal/Python network access if macOS prompts you.
-- With Homebrew Python, ensure LaunchAgent uses the same binary as `which python3`.
+### Stop / remove
+
+```bash
+docker compose down          # keep volumes
+docker compose down -v       # delete DB + collector buffer volumes
+```
 
 ---
 
-## Linux
+## Host collector (accurate measurement)
 
-### One command
-
-```bash
-chmod +x install.sh
-./install.sh
-```
-
-Installs a **systemd** unit (requires `sudo`):
-
-- Unit: `/etc/systemd/system/internet-collector.service`
-- `Restart=always`
-
-### Manual
+Keep the stack, replace only the collector:
 
 ```bash
-docker compose up -d --build
+docker compose stop collector
 python3 -m pip install -r collector/requirements.txt
-python3 collector/install_service.py
+python3 collector/install_service.py   # Windows: python collector\install_service.py
 ```
+
+Set host collector to reach the API at `http://localhost:8000` (default). Do not run host and container collectors at the same time.
 
 ### Service management
+
+**macOS (LaunchAgent)**
+
+```bash
+launchctl list | grep internet.monitoring
+launchctl unload ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
+launchctl load ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
+tail -f collector/collector.log
+```
+
+**Linux (systemd)**
 
 ```bash
 sudo systemctl status internet-collector
 sudo systemctl restart internet-collector
-sudo systemctl stop internet-collector
 sudo journalctl -u internet-collector -f
 ```
 
-### Notes
-
-- On headless hosts, Docker Engine is enough (Desktop not required).
-- Some distros need ICMP privileges (`ping` setuid or `CAP_NET_RAW`). If `ping -c 1 8.8.8.8` works, you are usually fine.
-- Prefer keeping `3000` / `8000` bound to localhost only.
-
----
-
-## Windows
-
-### One command
-
-```bat
-install.bat
-```
-
-Starts Docker and installs dependencies. Full automatic Windows service install is **not** included; `install_service.py` prints NSSM instructions and may generate `collector\register_win_service.bat`.
-
-### Manual Docker
-
-```bat
-docker compose up -d --build
-python -m pip install -r collector\requirements.txt
-python collector\install_service.py
-```
-
-### Register the collector with NSSM
-
-1. Download [NSSM 2.24](https://nssm.cc/release/nssm-2.24.zip) and put `nssm.exe` on PATH (or a known folder).
-2. In an **Administrator** CMD (adjust paths):
+**Windows (NSSM)** — after `install_service.py`:
 
 ```bat
 nssm install InternetCollectorService "C:\Path\To\python.exe" "C:\Path\To\NetworkConnection\collector\collector.py"
@@ -143,67 +130,65 @@ nssm set InternetCollectorService Start SERVICE_AUTO_START
 nssm start InternetCollectorService
 ```
 
-### Service management
-
-```bat
-nssm status InternetCollectorService
-nssm restart InternetCollectorService
-nssm stop InternetCollectorService
-```
-
-### Notes
-
-- Prefer the **WSL2** backend in Docker Desktop.
-- Windows Firewall may prompt on first `ping` / Python run.
-- If you use `py -3.11`, point NSSM at that interpreter.
+See also [nssm.cc](https://nssm.cc/release/nssm-2.24.zip).
 
 ---
 
-## Verify
-
-1. `docker compose ps` — services running / healthy  
-2. Browser: http://localhost:3000  
-3. API: http://localhost:8000/api/system/status  
-4. Within a few minutes, latency charts should fill and the collector should show **online**
-
-If the collector is down:
+## Local / development
 
 ```bash
-# macOS / Linux — foreground smoke test
+# API + DB
+docker compose up -d db backend
+
+# Frontend (hot reload) — talks to http://localhost:8000
+cd frontend
+cp ../.env.example .env.local  # optional
+# or: echo 'VITE_BACKEND_URL=http://localhost:8000' > .env.development
+npm install
+npm run dev
+```
+
+Collector in the foreground:
+
+```bash
+export BACKEND_URL=http://localhost:8000
+export API_KEY=dev-api-key
 python3 collector/collector.py
-
-docker compose logs -f backend
 ```
+
+Production frontend build uses same-origin `/api` via Nginx when `VITE_BACKEND_URL` is empty (Compose default).
 
 ---
 
-## Uninstall
+## Platform notes
 
-```bash
-docker compose down          # stop containers
-docker compose down -v       # also delete TimescaleDB volume
-```
+### macOS
 
-**macOS**
+- Docker Desktop required for Compose.
+- First speedtest may take several minutes.
+- Prefer host collector for evidence-quality ICMP.
 
-```bash
-launchctl unload ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-rm ~/Library/LaunchAgents/com.internet.monitoring.collector.plist
-```
+### Linux
 
-**Linux**
+- Docker Engine is enough (no Desktop).
+- Container ICMP is often closer to host; still verify with `ping`.
+- Firewall: keep `3000`/`8000` on localhost when possible.
 
-```bash
-sudo systemctl disable --now internet-collector
-sudo rm /etc/systemd/system/internet-collector.service
-sudo systemctl daemon-reload
-```
+### Windows
 
-**Windows**
+- Prefer WSL2 backend in Docker Desktop.
+- Host collector needs NSSM for a Windows service.
+- Firewall may prompt on first `ping` / Python run.
 
-```bat
-nssm stop InternetCollectorService
-nssm remove InternetCollectorService confirm
-```
+---
 
-Local buffer: `collector/collector.db` (gitignored; delete optionally).
+## Troubleshooting
+
+| Symptom | Try |
+|---|---|
+| UI loads, no data | `docker compose logs -f collector backend` |
+| Collector offline | Wait ~15s after start; check API key / `BACKEND_URL` |
+| Charts empty | Aggregates need Timescale; ensure `db` is healthy |
+| Dev UI cannot reach API | Set `VITE_BACKEND_URL=http://localhost:8000` |
+
+Tests: [TESTING.md](TESTING.md) · Usage: [USAGE.md](USAGE.md)

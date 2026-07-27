@@ -2,7 +2,9 @@
 
 Dashboard: **http://localhost:3000**
 
-The UI is currently in **Turkish**. Tabs:
+Language: use the **TR | EN** toggle in the header (saved in `localStorage` as `netconnection.lang`). Default is Turkish.
+
+The tabs are:
 
 1. Dashboard  
 2. Disconnect events (*Kopma Olayları*)  
@@ -19,7 +21,8 @@ The UI is currently in **Turkish**. Tabs:
 - **Network name:** Wi‑Fi SSID when available (`WiFi: …`).
 - **Latency / jitter charts:** `minutely` · `hourly` · `daily` · `weekly`.
 - **Daily timeline:** Hourly buckets for the selected day.
-- **PDF report:** ISP-oriented Turkish report (`internet_izleme_raporu.pdf`).
+- **PDF report:** ISP-oriented report with Unicode fonts (`?lang=tr|en`).
+- **Excel export:** Full raw dataset as multi-sheet `.xlsx` (Summary, Ping, Disconnects, Speedtests, DNS).
 
 Charts may be empty for a few minutes after first install.
 
@@ -60,7 +63,13 @@ Persisted via `/api/system/config`; the collector pulls them on sync.
 | Ping interval | Seconds | `3` |
 | Speedtest interval | Seconds | `1800` |
 | Disconnect threshold | Failed rounds | `3` |
-| Collector active | Pause / resume measuring | on / off |
+| Collector active | Global start/stop | on / off |
+| Network filter mode | `all` · `allowlist` · `denylist` | `all` |
+| Network filter list | SSID / network names | e.g. `WiFi: Home` |
+
+**Network rules:** historical metrics are never deleted. On a non-matching network the collector pauses *new* measurements, keeps heartbeats, and resumes when you return to an allowed network (or change the rules). Use header **Start/Stop** for a global pause.
+
+On each new browser session a startup dialog asks whether to begin scanning after confirming the detected network.
 
 Wait one sync cycle (seconds to tens of seconds) after saving.
 

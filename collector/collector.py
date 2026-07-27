@@ -10,20 +10,37 @@ import threading
 import requests
 from datetime import datetime, timezone
 
-# Configuration Defaults (can be updated via API sync)
+# Configuration Defaults (can be updated via API sync).
+# BACKEND_URL / API_KEY may be seeded from environment (Docker Compose).
 CONFIG = {
-    "BACKEND_URL": "http://localhost:8000",
-    "API_KEY": "dev-api-key",
+    "BACKEND_URL": os.environ.get("BACKEND_URL", "http://localhost:8000"),
+    "API_KEY": os.environ.get("API_KEY", "dev-api-key"),
     "PING_TARGETS": ["8.8.8.8", "1.1.1.1"],
     "PING_INTERVAL": 3.0,          # seconds
     "SPEEDTEST_INTERVAL": 1800.0,  # 30 minutes
     "DNS_INTERVAL": 300.0,        # 5 minutes
     "DISCONNECT_THRESHOLD": 3,     # consecutive failed pings to all targets
     "MAX_BUFFER_AGE_DAYS": 7,
-    "COLLECTOR_ACTIVE": True
+    "COLLECTOR_ACTIVE": False,
+    # all | allowlist | denylist — never deletes historical data; only gates new measurements
+    "NETWORK_FILTER_MODE": "all",
+    "NETWORK_FILTER_LIST": [],
 }
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "collector.db")
+DB_PATH = os.environ.get(
+    "COLLECTOR_DB_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "collector.db"),
+)
+
+def apply_env_overrides():
+    """Docker Compose / process env wins over local SQLite for connection settings."""
+    if os.environ.get("BACKEND_URL"):
+        CONFIG["BACKEND_URL"] = os.environ["BACKEND_URL"]
+    if os.environ.get("API_KEY"):
+        CONFIG["API_KEY"] = os.environ["API_KEY"]
+    if os.environ.get("COLLECTOR_DB_PATH"):
+        # path already applied at import via DB_PATH; keep for clarity
+        pass
 
 def get_db_connection():
     conn = sqlite3.connect(DB_PATH)
@@ -52,8 +69,46 @@ def get_network_name():
                 return f"WiFi: {ssid}"
     except Exception:
         pass
+
+    # 3. Linux: nmcli / iwgetid
+    try:
+        out = subprocess.check_output(
+            ["nmcli", "-t", "-f", "active,ssid", "dev", "wifi"],
+            text=True,
+            timeout=3,
+        )
+        for line in out.splitlines():
+            if line.startswith("yes:"):
+                ssid = line.split(":", 1)[1].strip()
+                if ssid:
+                    return f"WiFi: {ssid}"
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["iwgetid", "-r"], text=True, timeout=3).strip()
+        if out:
+            return f"WiFi: {out}"
+    except Exception:
+        pass
+
+    # 4. Windows: netsh
+    if sys.platform.lower().startswith("win"):
+        try:
+            out = subprocess.check_output(
+                ["netsh", "wlan", "show", "interfaces"],
+                text=True,
+                timeout=5,
+                errors="ignore",
+            )
+            for line in out.splitlines():
+                if "SSID" in line and "BSSID" not in line:
+                    ssid = line.split(":", 1)[1].strip()
+                    if ssid:
+                        return f"WiFi: {ssid}"
+        except Exception:
+            pass
         
-    # 3. Fallback: get gateway IP and interface name
+    # 5. Fallback: get gateway IP and interface name (macOS/BSD)
     try:
         out = subprocess.check_output("route -n get default | grep interface", shell=True).decode("utf-8")
         if "interface:" in out:
@@ -61,8 +116,81 @@ def get_network_name():
             return f"Ethernet ({iface})"
     except Exception:
         pass
+
+    # 6. Linux default route interface
+    try:
+        out = subprocess.check_output(
+            ["ip", "route", "show", "default"],
+            text=True,
+            timeout=3,
+        )
+        parts = out.split()
+        if "dev" in parts:
+            iface = parts[parts.index("dev") + 1]
+            return f"Ethernet ({iface})"
+    except Exception:
+        pass
         
-    return "Kablolu/Bilinmeyen Ağ"
+    return "Wired/Unknown"
+
+
+def network_rule_matches(rule: str, network: str) -> bool:
+    """Case-insensitive exact or substring match."""
+    r = (rule or "").strip().lower()
+    n = (network or "").strip().lower()
+    if not r or not n:
+        return False
+    return r == n or r in n or n in r
+
+
+def should_measure_on_network(network: str) -> bool:
+    """
+    Gate new measurements by network rules.
+    Does not delete or rewrite historical data.
+    """
+    mode = CONFIG.get("NETWORK_FILTER_MODE", "all") or "all"
+    rules = CONFIG.get("NETWORK_FILTER_LIST") or []
+    if not isinstance(rules, list):
+        rules = []
+
+    if mode == "all":
+        return True
+    if mode == "allowlist":
+        if not rules:
+            return False
+        return any(network_rule_matches(rule, network) for rule in rules)
+    if mode == "denylist":
+        if not rules:
+            return True
+        return not any(network_rule_matches(rule, network) for rule in rules)
+    return True
+
+
+def send_heartbeat(network_name: str, measuring: bool, pause_reason=None):
+    try:
+        headers = {"Authorization": f"Bearer {CONFIG['API_KEY']}"}
+        requests.post(
+            f"{CONFIG['BACKEND_URL']}/api/system/heartbeat",
+            json={
+                "network_name": network_name,
+                "measuring": measuring,
+                "pause_reason": pause_reason,
+            },
+            headers=headers,
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+
+def measurement_allowed():
+    """Master switch + network filter. Returns (allowed, network, pause_reason)."""
+    network = get_network_name()
+    if not CONFIG.get("COLLECTOR_ACTIVE", False):
+        return False, network, "stopped"
+    if not should_measure_on_network(network):
+        return False, network, "network_filter"
+    return True, network, None
 
 def init_db():
     with get_db_connection() as conn:
@@ -137,6 +265,8 @@ def load_config():
                 try:
                     if isinstance(val, list):
                         CONFIG[key] = json.loads(row[0])
+                    elif isinstance(val, bool):
+                        CONFIG[key] = str(row[0]).lower() in ("true", "1", "yes")
                     elif isinstance(val, float):
                         CONFIG[key] = float(row[0])
                     elif isinstance(val, int):
@@ -227,7 +357,9 @@ def log_speedtest(download, upload, ping, server_name):
 # Speedtest Thread Loop
 def speedtest_loop():
     while True:
-        if not CONFIG.get("COLLECTOR_ACTIVE", True):
+        allowed, network, pause_reason = measurement_allowed()
+        if not allowed:
+            send_heartbeat(network, False, pause_reason)
             time.sleep(5.0)
             continue
         try:
@@ -249,7 +381,8 @@ def speedtest_loop():
         # Unbundled sleep to check for interval changes dynamically at runtime
         elapsed = 0
         while elapsed < CONFIG["SPEEDTEST_INTERVAL"]:
-            if not CONFIG.get("COLLECTOR_ACTIVE", True):
+            allowed, _, _ = measurement_allowed()
+            if not allowed:
                 break
             time.sleep(1.0)
             elapsed += 1
@@ -258,7 +391,9 @@ def speedtest_loop():
 def dns_loop():
     domains = ["google.com", "cloudflare.com", "amazon.com"]
     while True:
-        if not CONFIG.get("COLLECTOR_ACTIVE", True):
+        allowed, network, pause_reason = measurement_allowed()
+        if not allowed:
+            send_heartbeat(network, False, pause_reason)
             time.sleep(5.0)
             continue
         for domain in domains:
@@ -376,6 +511,26 @@ def sync_loop():
                                     CONFIG["COLLECTOR_ACTIVE"] = val
                                     cursor.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('COLLECTOR_ACTIVE', ?)", (str(val),))
                                     print(f"[{datetime.now().isoformat()}] Config updated COLLECTOR_ACTIVE={val}")
+
+                            if "NETWORK_FILTER_MODE" in backend_cfg:
+                                val = str(backend_cfg["NETWORK_FILTER_MODE"])
+                                if CONFIG.get("NETWORK_FILTER_MODE") != val:
+                                    CONFIG["NETWORK_FILTER_MODE"] = val
+                                    cursor.execute(
+                                        "INSERT OR REPLACE INTO config (key, value) VALUES ('NETWORK_FILTER_MODE', ?)",
+                                        (val,),
+                                    )
+                                    print(f"[{datetime.now().isoformat()}] Config updated NETWORK_FILTER_MODE={val}")
+
+                            if "NETWORK_FILTER_LIST" in backend_cfg:
+                                val = backend_cfg["NETWORK_FILTER_LIST"]
+                                if CONFIG.get("NETWORK_FILTER_LIST") != val:
+                                    CONFIG["NETWORK_FILTER_LIST"] = val
+                                    cursor.execute(
+                                        "INSERT OR REPLACE INTO config (key, value) VALUES ('NETWORK_FILTER_LIST', ?)",
+                                        (json.dumps(val),),
+                                    )
+                                    print(f"[{datetime.now().isoformat()}] Config updated NETWORK_FILTER_LIST={val}")
                                     
                             local_conn.commit()
                 except Exception:
@@ -390,7 +545,9 @@ def sync_loop():
 # Main Collector Ping Loop
 def main():
     load_config()
+    apply_env_overrides()
     print("Data Collector started.")
+    print(f"Backend URL: {CONFIG['BACKEND_URL']}")
     
     # Start background threads
     threading.Thread(target=speedtest_loop, daemon=True).start()
@@ -403,12 +560,16 @@ def main():
     disconnect_start_time = None
     
     while True:
-        if not CONFIG.get("COLLECTOR_ACTIVE", True):
+        allowed, network, pause_reason = measurement_allowed()
+        if not allowed:
             consecutive_failures = 0
             disconnect_id = None
             disconnect_start_time = None
+            send_heartbeat(network, False, pause_reason)
             time.sleep(2.0)
             continue
+
+        send_heartbeat(network, True, None)
             
         loop_start = time.time()
         

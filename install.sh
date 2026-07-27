@@ -1,10 +1,9 @@
 #!/bin/bash
 
 echo "=========================================================="
-echo "   Internet Connection Monitor & Reporting Setup (macOS/Linux)   "
+echo "   Internet Connection Monitor Setup (macOS/Linux)   "
 echo "=========================================================="
 
-# 1. Check Docker
 if ! command -v docker &> /dev/null
 then
     echo "ERROR: Docker could not be found. Please install Docker Desktop before continuing."
@@ -12,26 +11,20 @@ then
     exit 1
 fi
 
-# 2. Start Backend & DB Containers
-echo "Starting backend and database containers..."
+echo "Starting full stack (db, backend, frontend, collector)..."
 docker compose up -d --build
 
-# 3. Check Python
-if ! command -v python3 &> /dev/null
-then
-    echo "WARNING: python3 is not found. Unable to automatically install Data Collector background service."
-    echo "Please install Python 3.11+ and run: python3 collector/install_service.py"
-else
-    # 4. Install Collector Dependencies & Service
-    echo "Installing collector dependencies..."
-    python3 -m pip install -r collector/requirements.txt
-    
-    echo "Installing background data collector service..."
-    python3 collector/install_service.py
-fi
+echo ""
+echo "Optional: for the most accurate home-line ICMP on Docker Desktop,"
+echo "stop the container collector and run a host collector instead:"
+echo "  docker compose stop collector"
+echo "  python3 -m pip install -r collector/requirements.txt"
+echo "  python3 collector/install_service.py"
+echo ""
 
 echo "=========================================================="
-echo "Setup complete! Opening dashboard at http://localhost:3000"
+echo "Setup complete! Dashboard: http://localhost:3000"
+echo "API:           http://localhost:8000"
 echo "=========================================================="
 
 if [[ "$OSTYPE" == "darwin"* ]]; then

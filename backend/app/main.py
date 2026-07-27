@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db, init_db_with_retry
 from app import crud, schemas, models
 from app.utils.report import generate_pdf_report
+from app.utils.excel_export import generate_excel_export
 from datetime import datetime, timezone
 import json
 
@@ -26,6 +27,8 @@ API_KEY = "dev-api-key"
 # Heartbeat tracking for the collector
 last_collector_heartbeat = None
 current_network_name = None
+collector_measuring = True
+collector_pause_reason = None
 
 def verify_api_key(api_key: str = Depends(API_KEY_HEADER)):
     if not api_key:
@@ -46,8 +49,10 @@ def post_metrics_bulk(
     db: Session = Depends(get_db),
     token: str = Depends(verify_api_key)
 ):
-    global last_collector_heartbeat, current_network_name
+    global last_collector_heartbeat, current_network_name, collector_measuring, collector_pause_reason
     last_collector_heartbeat = datetime.now(timezone.utc)
+    collector_measuring = True
+    collector_pause_reason = None
     if metrics and metrics[0].network_name:
         current_network_name = metrics[0].network_name
     crud.bulk_insert_metrics(db, metrics)
@@ -143,8 +148,25 @@ def get_system_status(db: Session = Depends(get_db)):
         total_disconnects=disc_count,
         db_size_mb=db_size,
         version="1.0.0",
-        current_network=current_network_name
+        current_network=current_network_name,
+        measuring=collector_measuring if collector_connected else False,
+        pause_reason=collector_pause_reason if collector_connected else None,
     )
+
+@app.post("/api/system/heartbeat")
+def post_heartbeat(
+    payload: dict,
+    token: str = Depends(verify_api_key),
+):
+    """Lightweight collector heartbeat — does not write metrics (keeps data intact)."""
+    global last_collector_heartbeat, current_network_name, collector_measuring, collector_pause_reason
+    last_collector_heartbeat = datetime.now(timezone.utc)
+    if payload.get("network_name"):
+        current_network_name = payload["network_name"]
+    if "measuring" in payload:
+        collector_measuring = bool(payload["measuring"])
+    collector_pause_reason = payload.get("pause_reason")
+    return {"status": "success"}
 
 @app.get("/api/system/timeline")
 def get_daily_timeline(date: str, db: Session = Depends(get_db)):
@@ -180,7 +202,9 @@ def get_system_config(db: Session = Depends(get_db)):
     ping_interval = crud.get_config(db, "PING_INTERVAL", "3.0")
     speedtest_interval = crud.get_config(db, "SPEEDTEST_INTERVAL", "1800.0")
     disconnect_threshold = crud.get_config(db, "DISCONNECT_THRESHOLD", "3")
-    collector_active = crud.get_config(db, "COLLECTOR_ACTIVE", "True")
+    collector_active = crud.get_config(db, "COLLECTOR_ACTIVE", "False")
+    network_filter_mode = crud.get_config(db, "NETWORK_FILTER_MODE", "all")
+    network_filter_list = crud.get_config(db, "NETWORK_FILTER_LIST", "[]")
     
     return {
         "COMMITTED_SPEED": int(committed_speed),
@@ -188,7 +212,9 @@ def get_system_config(db: Session = Depends(get_db)):
         "PING_INTERVAL": float(ping_interval),
         "SPEEDTEST_INTERVAL": float(speedtest_interval),
         "DISCONNECT_THRESHOLD": int(disconnect_threshold),
-        "COLLECTOR_ACTIVE": collector_active.lower() == "true"
+        "COLLECTOR_ACTIVE": collector_active.lower() == "true",
+        "NETWORK_FILTER_MODE": network_filter_mode if network_filter_mode in ("all", "allowlist", "denylist") else "all",
+        "NETWORK_FILTER_LIST": json.loads(network_filter_list),
     }
 
 @app.post("/api/system/config")
@@ -205,10 +231,20 @@ def post_system_config(config: dict, db: Session = Depends(get_db)):
         crud.set_config(db, "DISCONNECT_THRESHOLD", str(config["DISCONNECT_THRESHOLD"]))
     if "COLLECTOR_ACTIVE" in config:
         crud.set_config(db, "COLLECTOR_ACTIVE", str(config["COLLECTOR_ACTIVE"]))
+    if "NETWORK_FILTER_MODE" in config:
+        mode = str(config["NETWORK_FILTER_MODE"])
+        if mode not in ("all", "allowlist", "denylist"):
+            raise HTTPException(status_code=400, detail="NETWORK_FILTER_MODE must be all|allowlist|denylist")
+        crud.set_config(db, "NETWORK_FILTER_MODE", mode)
+    if "NETWORK_FILTER_LIST" in config:
+        rules = config["NETWORK_FILTER_LIST"]
+        if not isinstance(rules, list):
+            raise HTTPException(status_code=400, detail="NETWORK_FILTER_LIST must be a list of strings")
+        crud.set_config(db, "NETWORK_FILTER_LIST", json.dumps([str(r) for r in rules]))
     return {"status": "success"}
 
 @app.get("/api/report/generate")
-def get_pdf_report(db: Session = Depends(get_db)):
+def get_pdf_report(lang: str = "tr", db: Session = Depends(get_db)):
     # 1. Fetch metrics summary
     avg_lat = db.execute(models.Metric.__table__.select().with_only_columns(models.Metric.latency_ms)).fetchall()
     latency_vals = [r[0] for r in avg_lat if r[0] is not None]
@@ -237,10 +273,59 @@ def get_pdf_report(db: Session = Depends(get_db)):
     
     speedtests = db.query(models.Speedtest).order_by(models.Speedtest.timestamp.desc()).all()
     
-    pdf_bytes = generate_pdf_report(metrics_summary, disconnects, speedtests)
+    pdf_bytes = generate_pdf_report(metrics_summary, disconnects, speedtests, lang=lang)
+    filename = "internet_monitoring_report.pdf" if lang == "en" else "internet_izleme_raporu.pdf"
     
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": "attachment; filename=internet_izleme_raporu.pdf"}
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+
+@app.get("/api/report/excel")
+def get_excel_export(lang: str = "tr", db: Session = Depends(get_db)):
+    """Full dataset export as multi-sheet Excel (.xlsx)."""
+    avg_lat = db.execute(models.Metric.__table__.select().with_only_columns(models.Metric.latency_ms)).fetchall()
+    latency_vals = [r[0] for r in avg_lat if r[0] is not None]
+    total_pings = len(avg_lat)
+    avg_latency = sum(latency_vals) / len(latency_vals) if latency_vals else 0
+    max_latency = max(latency_vals) if latency_vals else 0
+    jitter_vals = [
+        r[0]
+        for r in db.execute(models.Metric.__table__.select().with_only_columns(models.Metric.jitter_ms)).fetchall()
+        if r[0] is not None
+    ]
+    avg_jitter = sum(jitter_vals) / len(jitter_vals) if jitter_vals else 0
+    lost_count = db.query(models.Metric).filter_by(packet_lost=True).count()
+    packet_loss_pct = (lost_count * 100.0 / total_pings) if total_pings > 0 else 0
+
+    disconnects = db.query(models.DisconnectEvent).order_by(models.DisconnectEvent.started_at.desc()).all()
+    speedtests = db.query(models.Speedtest).order_by(models.Speedtest.timestamp.desc()).all()
+    dns_rows = db.query(models.DnsMetric).order_by(models.DnsMetric.timestamp.desc()).all()
+    metrics = db.query(models.Metric).order_by(models.Metric.timestamp.asc()).all()
+    total_disconnect_duration = sum([d.duration_seconds for d in disconnects if d.duration_seconds])
+
+    metrics_summary = {
+        "total_pings": total_pings,
+        "avg_latency": avg_latency,
+        "max_latency": max_latency,
+        "avg_jitter": avg_jitter,
+        "packet_loss_pct": packet_loss_pct,
+        "total_disconnect_duration": total_disconnect_duration,
+    }
+
+    xlsx = generate_excel_export(
+        metrics_summary=metrics_summary,
+        metrics=metrics,
+        disconnects=disconnects,
+        speedtests=speedtests,
+        dns_rows=dns_rows,
+        lang=lang,
+    )
+    filename = "network_data_export.xlsx" if lang == "en" else "ag_veri_aktarimi.xlsx"
+    return Response(
+        content=xlsx,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

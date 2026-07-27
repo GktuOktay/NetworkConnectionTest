@@ -1,4 +1,8 @@
-version: '3.8'
+# Fresh install: `docker compose up -d --build`
+# Starts empty (no metrics until collector syncs). Volumes persist across restarts;
+# wipe with `docker compose down -v` for a clean slate.
+
+version: "3.8"
 
 services:
   db:
@@ -14,10 +18,11 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-network_monitoring}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
+      start_period: 20s
 
   backend:
     build: ./backend
@@ -26,20 +31,54 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@db:5432/network_monitoring}
-      - API_KEY=${API_KEY:-dev-api-key}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/network_monitoring}
+      API_KEY: ${API_KEY:-dev-api-key}
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/system/status', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        VITE_BACKEND_URL: ${VITE_BACKEND_URL:-}
     container_name: network_monitor_frontend
     restart: unless-stopped
     ports:
       - "3000:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+
+  collector:
+    build: ./collector
+    container_name: network_monitor_collector
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8000
+      API_KEY: ${API_KEY:-dev-api-key}
+      COLLECTOR_DB_PATH: /app/data/collector.db
+    volumes:
+      - collector_data:/app/data
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
   pgdata:
+  collector_data:
